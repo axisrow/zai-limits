@@ -23,8 +23,10 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import http.client
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -35,6 +37,7 @@ from urllib.request import HTTPRedirectHandler, Request
 PLATFORMS = {
     "zai": {
         "name": "Z.AI (api.z.ai)",
+        "profile": "https://api.z.ai/api/biz/customer/getCustomerInfo",
         "quota": "https://api.z.ai/api/monitor/usage/quota/limit",
         "models": "https://api.z.ai/api/monitor/usage/model-usage",
         "tools": "https://api.z.ai/api/monitor/usage/tool-usage",
@@ -96,8 +99,8 @@ class _NoAuthRedirectHandler(HTTPRedirectHandler):
         new = HTTPRedirectHandler.redirect_request(
             self, req, fp, code, msg, headers, newurl)
         if isinstance(new, Request):
-            new.add_unredirected_header("Authorization", "")
-            new.add_unredirected_header("Cookie", "")
+            for name in ("Authorization", "Cookie", "Proxy-authorization"):
+                new.remove_header(name)
         return new
 
 
@@ -203,12 +206,30 @@ def fetch_json(url: str, api_key: str, *, timeout: float = 15.0) -> dict | None:
         raise SystemExit(f"HTTP {exc.code} от {url}:\n{body}") from exc
     except urllib.error.URLError as exc:
         raise SystemExit(f"сетевая ошибка: {exc.reason}") from exc
+    except (OSError, http.client.HTTPException) as exc:
+        raise SystemExit(f"сетевая ошибка: {type(exc).__name__}") from exc
     if not body.strip():
         return None
     try:
         return json.loads(body)
     except json.JSONDecodeError as exc:
         raise SystemExit(f"ответ {url} — не JSON: {exc.msg}") from exc
+
+
+def account_email(url: str, api_key: str) -> str | None:
+    """Only expose the email from a successful profile lookup."""
+    try:
+        profile = fetch_json(url, api_key, timeout=5.0)
+    except (SystemExit, OSError, ValueError):
+        # fetch_json reports HTTP and network failures via SystemExit.
+        return None
+    if not isinstance(profile, dict) or profile.get("success") is not True:
+        return None
+    data = profile.get("data")
+    email = data.get("email") if isinstance(data, dict) else None
+    if isinstance(email, str) and re.fullmatch(r"[^@\s]+@[^@\s]+", email) and email.isprintable():
+        return email
+    return None
 
 
 def local_timezone() -> dt.tzinfo:
@@ -418,12 +439,15 @@ def main(argv: list[str] | None = None) -> int:
     endpoints = PLATFORMS[args.platform]
 
     quota = fetch_json(endpoints["quota"], api_key)
+    email = account_email(endpoints["profile"], api_key) if "profile" in endpoints else None
     models = fetch_json(endpoints["models"], api_key) if args.models else None
 
     if args.json:
         # Единый объект: квота всегда, модели опционально. Раньше ранний
         # return в --json-ветке терял модели при --models --json (R3).
         payload = {"quota": quota if quota is not None else {"error": "пустой ответ"}}
+        if "profile" in endpoints:
+            payload["account_email"] = email
         if args.models:
             payload["models"] = (models if models is not None
                                  else {"error": "пустой ответ"})
@@ -431,6 +455,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     print(f"=== {endpoints['name']} — квота Coding Plan ===\n")
+    if "profile" in endpoints:
+        print(f"Аккаунт: {email or 'email недоступен'}")
     print_quota(quota, tz=resolve_tz(args.tz))
 
     if args.models:

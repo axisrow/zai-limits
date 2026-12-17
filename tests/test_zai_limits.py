@@ -266,6 +266,46 @@ class ResolveApiKeyTests(unittest.TestCase):
         self.assertEqual(key, "sk-FALLBACK-ENV-KEY")
 
 
+class AccountEmailTests(unittest.TestCase):
+    def test_read_timeout_reports_network_error(self):
+        with mock.patch.object(zai_limits._SAFE_OPENER, "open") as opener:
+            opener.return_value.__enter__.return_value.read.side_effect = TimeoutError()
+            with self.assertRaisesRegex(SystemExit, "сетевая ошибка"):
+                zai_limits.fetch_json("https://example.org", "fake")
+
+    def test_account_is_visible_even_without_a_plan(self):
+        quota = {"code": 500, "success": False, "msg": "当前用户不存在coding plan"}
+        profile = {"success": True, "data": {"email": "ab****cd@example.org", "id": "private"}}
+        for flags in ([], ["--json"]):
+            buf = io.StringIO()
+            with mock.patch.object(zai_limits, "fetch_json", side_effect=[quota, profile]) as fetch:
+                with contextlib.redirect_stdout(buf):
+                    self.assertEqual(zai_limits.main(["--key", "fake", *flags]), 0)
+            self.assertEqual(fetch.call_args.args, (zai_limits.PLATFORMS["zai"]["profile"], "fake"))
+            self.assertNotIn("private", buf.getvalue())
+            if flags:
+                self.assertEqual(json.loads(buf.getvalue()), {
+                    "quota": quota, "account_email": "ab****cd@example.org",
+                })
+            else:
+                self.assertIn("Аккаунт: ab****cd@example.org", buf.getvalue())
+
+    def test_optional_profile_failure_keeps_quota(self):
+        quota = {"data": {"limits": []}}
+        for failure in (SystemExit("HTTP 403"), None, {"success": True, "data": []}):
+            buf = io.StringIO()
+            with mock.patch.object(zai_limits, "fetch_json", side_effect=[quota, failure]):
+                with contextlib.redirect_stdout(buf):
+                    zai_limits.main(["--key", "fake", "--json"])
+            self.assertEqual(json.loads(buf.getvalue()), {"quota": quota, "account_email": None})
+
+    def test_zhipu_key_stays_on_its_own_platform(self):
+        with mock.patch.object(zai_limits, "fetch_json", return_value={}) as fetch:
+            with contextlib.redirect_stdout(io.StringIO()):
+                zai_limits.main(["--platform", "zhipu", "--key", "fake", "--json"])
+        fetch.assert_called_once_with(zai_limits.PLATFORMS["zhipu"]["quota"], "fake")
+
+
 class JsonAndModelsFlagTests(unittest.TestCase):
     """R3: --models --json должен выдавать и квоту, и модели (не терять квоту)."""
 
@@ -278,6 +318,8 @@ class JsonAndModelsFlagTests(unittest.TestCase):
         calls = {"quota": 0, "models": 0}
 
         def fake_fetch(url, _key, **_kw):
+            if url == zai_limits.PLATFORMS["zai"]["profile"]:
+                return {"success": True, "data": {"email": "ab****cd@example.org"}}
             if "quota" in url:
                 calls["quota"] += 1
                 return quota_payload
@@ -296,6 +338,7 @@ class JsonAndModelsFlagTests(unittest.TestCase):
         out = buf.getvalue()
         self.assertIn("TOKENS_LIMIT", out, "R3: --models --json потерял квоту")
         self.assertIn("glm-5.2", out, "R3: --models --json потерял модели")
+        self.assertEqual(json.loads(out)["account_email"], "ab****cd@example.org")
         self.assertEqual(calls["quota"], 1)
         self.assertEqual(calls["models"], 1)
 

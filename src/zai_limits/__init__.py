@@ -220,7 +220,7 @@ def account_email(url: str, api_key: str) -> str | None:
     """Only expose the email from a successful profile lookup."""
     try:
         profile = fetch_json(url, api_key, timeout=5.0)
-    except (SystemExit, OSError, ValueError):
+    except (SystemExit, OSError, ValueError, http.client.HTTPException):
         # fetch_json reports HTTP and network failures via SystemExit.
         return None
     if not isinstance(profile, dict) or profile.get("success") is not True:

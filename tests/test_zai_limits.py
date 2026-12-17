@@ -6,6 +6,7 @@ cycle-1 codex), парсинг auth.json, --models + --json взаимодейс
 """
 
 import contextlib
+import http.client
 import io
 import json
 import os
@@ -292,7 +293,12 @@ class AccountEmailTests(unittest.TestCase):
 
     def test_optional_profile_failure_keeps_quota(self):
         quota = {"data": {"limits": []}}
-        for failure in (SystemExit("HTTP 403"), None, {"success": True, "data": []}):
+        for failure in (
+            SystemExit("HTTP 403"),
+            http.client.IncompleteRead(b"partial"),
+            None,
+            {"success": True, "data": []},
+        ):
             buf = io.StringIO()
             with mock.patch.object(zai_limits, "fetch_json", side_effect=[quota, failure]):
                 with contextlib.redirect_stdout(buf):
